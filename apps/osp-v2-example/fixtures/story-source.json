@@ -1,0 +1,52 @@
+{
+  "description": "Synthetic story inputs for the Open Social Protocol v2 cross-app example. Run fixtures/generate.mjs to encode canonical DAG-CBOR records and write accounts.json, anchor-log.json, records.json, and expected.json.",
+  "participants": {
+    "alice": {
+      "name": "Alice",
+      "app": "App A",
+      "atDid": "did:plc:4ryk2gyqe3snlgjqj4uvfgku",
+      "addressSeed": "osp-v2-example:account:alice",
+      "registeredAt": 1797523200000,
+      "linkCreatedAt": "2026-12-17T16:00:00Z"
+    },
+    "ben": {
+      "name": "Ben",
+      "app": "App B",
+      "atDid": "did:plc:7mhoqtqmxd3zs3vvuwz6bwhk",
+      "addressSeed": "osp-v2-example:account:ben",
+      "registeredAt": 1797523260000,
+      "linkCreatedAt": "2026-12-17T16:01:00Z"
+    }
+  },
+  "posts": {
+    "aliceV1": {
+      "participant": "alice",
+      "tid": "3lf2a6b2c3d2k",
+      "text": "The footbridge is open.",
+      "langs": ["en"],
+      "createdAt": "2026-12-17T16:05:00Z",
+      "blockHeight": 100001,
+      "blockTime": 1797523500000
+    },
+    "benReply": {
+      "participant": "ben",
+      "tid": "3lf2b4m5n6p2k",
+      "text": "Is the ramp open too?",
+      "langs": ["en"],
+      "createdAt": "2026-12-17T16:08:00Z",
+      "replyTo": "aliceV1",
+      "blockHeight": 100002,
+      "blockTime": 1797523680000
+    },
+    "aliceV2": {
+      "participant": "alice",
+      "tid": "3lf2azz7y6x2k",
+      "text": "The footbridge is open. The ramp is closed until Friday.",
+      "langs": ["en"],
+      "createdAt": "2026-12-17T16:12:00Z",
+      "previous": "aliceV1",
+      "blockHeight": 100003,
+      "blockTime": 1797523920000
+    }
+  }
+}

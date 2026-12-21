@@ -1,0 +1,30 @@
+{
+  "lexicon": 1,
+  "id": "online.opensocial.link",
+  "description": "Account link record binding an AT Protocol identity to a Koinos account for Open Social Protocol v2.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Singleton record declaring which Koinos account owns this AT identity.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["koinosAccount", "createdAt"],
+        "properties": {
+          "koinosAccount": {
+            "type": "string",
+            "description": "Base58Check encoding of the author's 25-byte Koinos address (matching the account bytes in OSP v2 core).",
+            "minLength": 25,
+            "maxLength": 40
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Client creation timestamp when the link record was created (RFC 3339 UTC).",
+            "maxLength": 64
+          }
+        }
+      }
+    }
+  }
+}

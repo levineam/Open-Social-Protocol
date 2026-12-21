@@ -1,0 +1,156 @@
+{
+  "lexicon": 1,
+  "id": "online.opensocial.post",
+  "description": "Immutable post version record for Open Social Protocol v2.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One immutable version of an OSP v2 post. Edits write a new record referencing the replaced version; replies reference the exact parent version.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["text", "createdAt"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Plain UTF-8 post body.",
+            "minLength": 1,
+            "maxLength": 40000,
+            "maxGraphemes": 10000
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Client creation timestamp for this post version (RFC 3339 UTC).",
+            "maxLength": 64
+          },
+          "langs": {
+            "type": "array",
+            "description": "Optional BCP-47 language tags for the post content.",
+            "maxLength": 3,
+            "items": {
+              "type": "string",
+              "format": "language"
+            }
+          },
+          "title": {
+            "type": "string",
+            "description": "Optional title for long-form posts or articles.",
+            "minLength": 1,
+            "maxLength": 1000,
+            "maxGraphemes": 300
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Optional original publication timestamp for an article (RFC 3339 UTC).",
+            "maxLength": 64
+          },
+          "canonicalUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Optional canonical web URL for an article.",
+            "maxLength": 2048
+          },
+          "previous": {
+            "type": "ref",
+            "ref": "#versionRef",
+            "description": "Omitted on version 1. Required on edits (version 2+); names the exact prior version this record replaces."
+          },
+          "reply": {
+            "type": "ref",
+            "ref": "#replyRef",
+            "description": "Present only on replies; names the exact parent post version being answered."
+          }
+        }
+      }
+    },
+    "versionRef": {
+      "type": "object",
+      "description": "Reference to the exact prior post version replaced by an edit.",
+      "required": ["uri", "cid", "postId"],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "AT URI of the replaced version (must share the author's DID).",
+          "maxLength": 512
+        },
+        "cid": {
+          "type": "string",
+          "format": "cid",
+          "description": "AT CIDv1 (dag-cbor, sha2-256) of the replaced version's record; its 32-byte SHA-256 digest is the replaced version's fingerprint.",
+          "maxLength": 128
+        },
+        "postId": {
+          "type": "string",
+          "description": "Lowercase hex of version 1's 32-byte fingerprint (matching post_id in OSP v2 core).",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "replyRef": {
+      "type": "object",
+      "description": "Reference to the exact parent post version being answered by a reply.",
+      "required": ["uri", "cid", "postId", "author"],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "AT URI of the exact parent version record.",
+          "maxLength": 512
+        },
+        "cid": {
+          "type": "string",
+          "format": "cid",
+          "description": "AT CIDv1 (dag-cbor, sha2-256) of the parent version record; its 32-byte SHA-256 digest is the parent version's fingerprint.",
+          "maxLength": 128
+        },
+        "postId": {
+          "type": "string",
+          "description": "Lowercase hex of the parent post's version 1 fingerprint (matching parent_post_id in OSP v2 core).",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "author": {
+          "type": "string",
+          "description": "Base58Check encoding of the parent author's 25-byte Koinos address (matching parent_author in OSP v2 core).",
+          "minLength": 25,
+          "maxLength": 40
+        },
+        "selector": {
+          "type": "ref",
+          "ref": "#textQuoteSelector",
+          "description": "Optional passage anchor within the parent post text, using the W3C TextQuoteSelector shape."
+        }
+      }
+    },
+    "textQuoteSelector": {
+      "type": "object",
+      "description": "W3C Web Annotation TextQuoteSelector identifying a quoted passage within the parent post's plain text.",
+      "required": ["exact"],
+      "properties": {
+        "exact": {
+          "type": "string",
+          "description": "Exact substring copied from the parent post text.",
+          "minLength": 1,
+          "maxLength": 4000,
+          "maxGraphemes": 1000
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Optional snippet of text immediately preceding the exact quote for disambiguation.",
+          "maxLength": 400,
+          "maxGraphemes": 100
+        },
+        "suffix": {
+          "type": "string",
+          "description": "Optional snippet of text immediately following the exact quote for disambiguation.",
+          "maxLength": 400,
+          "maxGraphemes": 100
+        }
+      }
+    }
+  }
+}

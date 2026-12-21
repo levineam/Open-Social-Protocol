@@ -14,6 +14,13 @@ project proposal, roadmap, technical plan and whitepaper (`docs/`):
 
 Core proposition: *your identity, relationships and content should outlive any one application.*
 
+## Open Social Protocol v2 (proposed)
+
+Open Social Protocol v2 pairs [AT Protocol](https://atproto.com) repositories (`online.opensocial.*`)
+for public social content with a minimal Koinos core contract for account links, expiring app keys,
+and SHA-256 post-version fingerprints. Existing v1 Koinos accounts, Nicknames, history, and services
+remain intact. See [the v2 overview](docs/v2/overview.md), [core spec](docs/v2/core.md), and [record formats](docs/v2/records.md).
+
 ## V1 audit — September 26, 2026
 
 The eight Harbinger contracts and their dependencies have been verified live. A complete

@@ -34,6 +34,7 @@ export const DEPENDENCIES = {
   chat_groups: ["identity"],
   claims: [],
   identity: [],
+  osp_core: [],
   relationships: ["identity", "token"],
   publications: ["identity", "relationships", "token", "claims"],
   communities: ["identity"],

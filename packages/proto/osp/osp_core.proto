@@ -1,0 +1,149 @@
+syntax = "proto3";
+
+// Open Social Protocol - Core contract (protocol v2)
+//
+// Minimal Koinos anchor contract for Open Social Protocol v2. Social content
+// (posts, edits, replies) lives in each author's AT Protocol repository; this
+// contract records only Koinos-to-AT DID account links, expiring per-account
+// app keys, and ordered 32-byte SHA-256 post-version fingerprints.
+//
+// Normative specification: docs/v2/core.md.
+
+package osp_core;
+
+message app_key_entry {
+  bytes app_key = 1;
+  uint64 expires_at = 2;
+}
+
+message account_record {
+  bytes account = 1;
+  string at_did = 2;
+  uint64 registered_at = 3;
+  repeated app_key_entry app_keys = 4;
+}
+
+message version_entry {
+  bytes author = 1;
+  bytes signer = 2;
+  string at_uri = 3;
+  bytes fingerprint = 4;
+  bytes previous_fingerprint = 5;
+  bytes post_id = 6;
+  uint64 version = 7;
+  bytes parent_post_id = 8;
+  bytes parent_fingerprint = 9;
+  string at_did = 10;
+  uint64 block_height = 11;
+  uint64 block_time = 12;
+  uint64 author_sequence = 13;
+  bytes parent_author = 14;
+}
+
+message post_record {
+  bytes post_id = 1;
+  bytes head_fingerprint = 2;
+  uint64 version_count = 3;
+}
+
+message sequence_record {
+  uint64 value = 1;
+}
+
+message account_registered_event {
+  bytes account = 1;
+  string at_did = 2;
+  uint64 registered_at = 3;
+}
+
+message app_key_added_event {
+  bytes account = 1;
+  bytes app_key = 2;
+  uint64 expires_at = 3;
+}
+
+message app_key_revoked_event {
+  bytes account = 1;
+  bytes app_key = 2;
+}
+
+message version_anchored_event {
+  version_entry entry = 1;
+}
+
+// @description Registers a Koinos account and links it to an AT Protocol DID.
+// @read-only false
+message register_arguments {
+  bytes account = 1;
+  string at_did = 2;
+}
+
+message register_result {}
+
+// @description Adds or updates an authorized app key for an account.
+// @read-only false
+message add_app_key_arguments {
+  bytes account = 1;
+  bytes app_key = 2;
+  uint64 expires_at = 3;
+}
+
+message add_app_key_result {}
+
+// @description Revokes an authorized app key from an account.
+// @read-only false
+message revoke_app_key_arguments {
+  bytes account = 1;
+  bytes app_key = 2;
+}
+
+message revoke_app_key_result {}
+
+// @description Anchors a post version fingerprint on-chain for an author.
+// @read-only false
+message anchor_version_arguments {
+  bytes author = 1;
+  bytes signer = 2;
+  string at_uri = 3;
+  bytes fingerprint = 4;
+  bytes previous_fingerprint = 5;
+  bytes parent_post_id = 6;
+  bytes parent_fingerprint = 7;
+  bytes parent_author = 8;
+}
+
+message anchor_version_result {
+  version_entry value = 1;
+}
+
+// @description Returns the account record for a Koinos address.
+// @read-only true
+message get_account_arguments {
+  bytes account = 1;
+}
+
+message get_account_result {
+  account_record value = 1;
+}
+
+// @description Returns the stored version entry for an author and fingerprint.
+// @read-only true
+message get_version_arguments {
+  bytes fingerprint = 1;
+  bytes author = 2;
+}
+
+message get_version_result {
+  version_entry value = 1;
+}
+
+// @description Returns the head fingerprint and version count for an author's post.
+// @read-only true
+message get_post_arguments {
+  bytes post_id = 1;
+  bytes author = 2;
+}
+
+message get_post_result {
+  post_record value = 1;
+}

@@ -1,0 +1,28 @@
+{
+  "targets": {
+    "debug": {
+      "outFile": "build/debug/contract.wasm",
+      "textFile": "build/debug/contract.wat",
+      "sourceMap": true,
+      "debug": true
+    },
+    "release": {
+      "outFile": "build/release/contract.wasm",
+      "textFile": "build/release/contract.wat",
+      "sourceMap": false,
+      "optimizeLevel": 3,
+      "shrinkLevel": 1,
+      "converge": false,
+      "noAssert": false
+    }
+  },
+  "options": {
+    "disable": [
+      "sign-extension",
+      "bulk-memory",
+      "nontrapping-f2i",
+      "mutable-globals"
+    ],
+    "exportStart": "_start"
+  }
+}

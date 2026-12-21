@@ -8,8 +8,10 @@
   "scripts": {
     "build": "node scripts/build.mjs release",
     "build:debug": "node scripts/build.mjs debug",
+    "build:v2": "node scripts/build.mjs release osp_core",
     "generate": "node scripts/build.mjs generate",
     "test": "node scripts/build.mjs debug && node scripts/test.mjs",
+    "test:v2": "node scripts/build.mjs debug osp_core && node scripts/test.mjs osp_core",
     "clean": "rm -rf build */build */assembly/proto/*.ts */assembly/*.boilerplate.ts */assembly/index.ts"
   },
   "devDependencies": {

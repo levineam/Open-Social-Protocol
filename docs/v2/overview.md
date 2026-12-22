@@ -47,8 +47,11 @@ Normative documents and schemas:
   (`System.checkAccountAuthority`). An account whose v1 owner key was replaced through recovery
   can register directly only if the holder still controls the address's own Koinos authority;
   otherwise it needs a recovery path (proposed).
-- **Koinos Nicknames:** Human-readable handles remain outside the core contract and continue to
-  resolve through the existing Koinos Nicknames contract.
+- **Usernames:** A person's username is their AT Protocol handle, such as `alice.example.com`. Apps
+  show a handle only after confirming that it points to the account and that the account claims it.
+  Handles can change, so they never prove who wrote a post; that comes from the linked Koinos and AT
+  accounts. A regular Koinos account is enough to take part. Koinos Nicknames stay optional, and
+  existing ones keep working.
 - **Existing v1 history:** Deployed v1 contracts, on-chain events, content-addressed envelopes,
   and historical posts remain intact and readable. Adopting v2 does not rewrite or retire v1
   history.

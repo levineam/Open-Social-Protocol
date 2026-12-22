@@ -139,7 +139,7 @@ The following capabilities are intentionally outside `OSP v2 core` v0:
 - guardian or social recovery
 - follows or social graph edges
 - post content storage
-- human-readable names (Koinos Nicknames is a separate, existing contract)
+- human-readable names (usernames are AT Protocol handles; Koinos Nicknames are optional)
 - rewards or token accounting
 - call batching
 - a separate admin or owner role

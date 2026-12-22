@@ -1,5 +1,64 @@
 import { createHash } from 'node:crypto';
-import { cidFromFingerprint, fingerprintHex, parseCid } from './dagcbor.mjs';
+import { cidFromFingerprint, fingerprintHex, parseBlobCid, parseCid } from './dagcbor.mjs';
+
+export const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB (2,097,152 bytes)
+export const MAX_FIGURE_BYTES = 5_000_000; // 5,000,000 bytes
+export const MAX_FIGURES = 64;
+export const MAX_SELECTOR_MATCHES = 16;
+export const BODY_MIME_TYPE = 'text/markdown';
+export const ALLOWED_FIGURE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+
+const TID_PATTERN = /^[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+export function isValidTid(tid) {
+  return typeof tid === 'string' && TID_PATTERN.test(tid);
+}
+
+function exceedsGraphemes(str, maxGraphemes) {
+  let count = 0;
+  for (const _ of GRAPHEME_SEGMENTER.segment(str)) {
+    count += 1;
+    if (count > maxGraphemes) return true;
+  }
+  return false;
+}
+
+// AT Protocol string formats: datetime, language (BCP-47) and uri.
+const DATETIME_RE = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-](\d\d):(\d\d))$/;
+const LANGUAGE_RE =
+  /^(?:(?:en-GB-oed|i-ami|i-bnn|i-default|i-enochian|i-hak|i-klingon|i-lux|i-mingo|i-navajo|i-pwn|i-tao|i-tay|i-tsu|sgn-BE-FR|sgn-BE-NL|sgn-CH-DE|art-lojban|cel-gaulish|no-bok|no-nyn|zh-guoyu|zh-hakka|zh-min|zh-min-nan|zh-xiang)|(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4}|[a-z]{5,8})(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?(?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*(?:-[\da-wy-z](?:-[a-z\d]{2,8})+)*(?:-x(?:-[a-z\d]{1,8})+)?|x(?:-[a-z\d]{1,8})+)$/i;
+const URI_RE = /^[a-z][a-z\d+.-]*:[^\s]+$/i;
+
+function isDatetime(value) {
+  const m = typeof value === 'string' && DATETIME_RE.exec(value);
+  if (!m || value.startsWith('0000') || value.endsWith('-00:00')) return false;
+  const [year, month, day, hour, minute, second, offHour, offMinute] = m.slice(1).map(Number);
+  const daysInMonth = new Date(Date.UTC(year < 100 ? year + 2000 : year, month, 0)).getUTCDate();
+  return (
+    month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth && hour <= 23 && minute <= 59 &&
+    second <= 59 && !(offHour > 23) && !(offMinute > 59)
+  );
+}
+
+const isLanguage = (value) => typeof value === 'string' && LANGUAGE_RE.test(value);
+const isUri = (value) => typeof value === 'string' && URI_RE.test(value);
+
+function isValidLexiconString(
+  value,
+  { minLength = 0, maxLength = Number.POSITIVE_INFINITY, maxGraphemes = Number.POSITIVE_INFINITY } = {},
+) {
+  if (typeof value !== 'string') return false;
+  const byteLen = Buffer.byteLength(value, 'utf8');
+  if (byteLen < minLength || byteLen > maxLength) return false;
+  if (Number.isFinite(maxGraphemes) && exceedsGraphemes(value, maxGraphemes)) return false;
+  return true;
+}
 
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const BASE58_MAP = new Map([...BASE58_ALPHABET].map((ch, idx) => [ch, BigInt(idx)]));
@@ -134,19 +193,217 @@ export function createKoinosCoreView({ accounts, anchorLog }) {
 }
 
 /**
- * Wrap a plain object or Map of `at_uri -> { cid, value }` as a synthetic AT PDS store.
+ * Wrap a plain object or Map of `at_uri -> { cid, value }` and optional blob store
+ * (`"<did>:<cid>" -> Uint8Array` or `{ [did]: { [cid]: Uint8Array } }`) as a
+ * synthetic AT PDS store.
  */
-export function createRepoView(records) {
+export function createRepoView(records, blobs = null) {
   const map = records instanceof Map ? records : new Map(Object.entries(records));
+  if (typeof blobs === 'function') {
+    return {
+      getRecord(atUri) {
+        return map.get(atUri) ?? null;
+      },
+      getBlob(did, cid) {
+        return blobs(did, cid) ?? null;
+      },
+    };
+  }
+  const blobMap = new Map();
+  if (blobs instanceof Map) {
+    for (const [key, val] of blobs.entries()) {
+      if (val instanceof Uint8Array) {
+        blobMap.set(key, val);
+      }
+    }
+  } else if (blobs && typeof blobs === 'object') {
+    for (const [key, val] of Object.entries(blobs)) {
+      if (val instanceof Uint8Array) {
+        blobMap.set(key, val);
+      } else if (val && typeof val === 'object') {
+        for (const [cid, bytes] of Object.entries(val)) {
+          if (bytes instanceof Uint8Array) {
+            blobMap.set(`${key}:${cid}`, bytes);
+          }
+        }
+      }
+    }
+  }
   return {
     getRecord(atUri) {
       return map.get(atUri) ?? null;
+    },
+    getBlob(did, cid) {
+      return blobMap.get(`${did}:${cid}`) ?? null;
     },
   };
 }
 
 function isPlainRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate a relative figure path used inside a long-form Markdown body.
+ */
+export function validateFigurePath(figPath) {
+  if (typeof figPath !== 'string' || figPath.length === 0) return false;
+  if (Buffer.byteLength(figPath, 'utf8') > 256) return false;
+  if (figPath.startsWith('/') || figPath.includes('\\') || figPath.includes(':')) return false;
+  if (/[\u0000-\u001f\u007f]/.test(figPath)) return false;
+  const segments = figPath.split('/');
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === '.' || seg === '..') return false;
+  }
+  return true;
+}
+
+/**
+ * Match a W3C TextQuoteSelector (`exact`, optional `prefix` and `suffix`) against
+ * an authoritative post body string (full verified Markdown body or short post text).
+ */
+export function matchTextQuoteSelector(content, selector, { maxMatches = MAX_SELECTOR_MATCHES } = {}) {
+  const limit =
+    typeof maxMatches === 'number' && Number.isInteger(maxMatches) && maxMatches >= 1
+      ? Math.min(maxMatches, MAX_SELECTOR_MATCHES)
+      : MAX_SELECTOR_MATCHES;
+  if (typeof content !== 'string' || !isPlainRecord(selector)) {
+    return {
+      matched: false,
+      unique: false,
+      count: 0,
+      truncated: false,
+      start: null,
+      end: null,
+      matches: [],
+      exact: null,
+      prefix: null,
+      suffix: null,
+    };
+  }
+  const { exact, prefix, suffix } = selector;
+  if (typeof exact !== 'string' || exact.length === 0) {
+    return {
+      matched: false,
+      unique: false,
+      count: 0,
+      truncated: false,
+      start: null,
+      end: null,
+      matches: [],
+      exact: null,
+      prefix: typeof prefix === 'string' ? prefix : null,
+      suffix: typeof suffix === 'string' ? suffix : null,
+    };
+  }
+  const hasPrefix = typeof prefix === 'string' && prefix.length > 0;
+  const hasSuffix = typeof suffix === 'string' && suffix.length > 0;
+  const matches = [];
+  let truncated = false;
+  let searchFrom = 0;
+  while (searchFrom <= content.length - exact.length) {
+    const idx = content.indexOf(exact, searchFrom);
+    if (idx === -1) break;
+    const prefixOk =
+      !hasPrefix || (idx >= prefix.length && content.slice(idx - prefix.length, idx) === prefix);
+    const end = idx + exact.length;
+    const suffixOk =
+      !hasSuffix ||
+      (end + suffix.length <= content.length && content.slice(end, end + suffix.length) === suffix);
+    if (prefixOk && suffixOk) {
+      if (matches.length >= limit) {
+        truncated = true;
+        break;
+      }
+      matches.push({ start: idx, end });
+    }
+    searchFrom = idx + 1;
+  }
+  return {
+    matched: matches.length > 0,
+    unique: matches.length === 1 && !truncated,
+    count: matches.length,
+    truncated,
+    start: matches.length > 0 ? matches[0].start : null,
+    end: matches.length > 0 ? matches[0].end : null,
+    matches,
+    exact,
+    prefix: typeof prefix === 'string' ? prefix : null,
+    suffix: typeof suffix === 'string' ? suffix : null,
+  };
+}
+
+function validateTextQuoteSelector(sel) {
+  if (!isPlainRecord(sel)) return false;
+  if (!isValidLexiconString(sel.exact, { minLength: 1, maxLength: 4000, maxGraphemes: 1000 })) {
+    return false;
+  }
+  if (
+    sel.prefix !== undefined &&
+    !isValidLexiconString(sel.prefix, { maxLength: 400, maxGraphemes: 100 })
+  ) {
+    return false;
+  }
+  if (
+    sel.suffix !== undefined &&
+    !isValidLexiconString(sel.suffix, { maxLength: 400, maxGraphemes: 100 })
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function validateBlobRefShape(blob, { expectedMimeTypes, maxBytes, label }) {
+  if (!isPlainRecord(blob)) {
+    return { ok: false, oversized: false, detail: `${label} must be an AT blob object` };
+  }
+  if (blob.$type !== 'blob') {
+    return {
+      ok: false,
+      oversized: false,
+      detail: `${label}.$type must be "blob", got "${blob.$type}"`,
+    };
+  }
+  if (typeof blob.mimeType !== 'string' || !expectedMimeTypes.has(blob.mimeType)) {
+    return {
+      ok: false,
+      oversized: false,
+      detail: `${label}.mimeType "${blob.mimeType}" is not allowed`,
+    };
+  }
+  if (
+    !isPlainRecord(blob.ref) ||
+    Object.keys(blob.ref).length !== 1 ||
+    typeof blob.ref.$link !== 'string'
+  ) {
+    return {
+      ok: false,
+      oversized: false,
+      detail: `${label}.ref must be an IPLD link object { "$link": "<cid>" }`,
+    };
+  }
+  let parsedCid;
+  try {
+    parsedCid = parseBlobCid(blob.ref.$link);
+  } catch (err) {
+    return { ok: false, oversized: false, detail: `${label}.ref.$link invalid: ${err.message}` };
+  }
+  if (typeof blob.size !== 'number' || !Number.isInteger(blob.size) || blob.size < 1) {
+    return {
+      ok: false,
+      oversized: false,
+      detail: `${label}.size must be a positive integer, got ${blob.size}`,
+    };
+  }
+  if (blob.size > maxBytes) {
+    return {
+      ok: false,
+      oversized: true,
+      parsedCid,
+      detail: `${label}.size (${blob.size} bytes) exceeds limit of ${maxBytes} bytes`,
+    };
+  }
+  return { ok: true, oversized: false, parsedCid };
 }
 
 /**
@@ -192,11 +449,12 @@ export function verifyAccountLink(did, expectedAuthor, { core, repo }) {
       detail: `Expected $type "online.opensocial.link", got "${value.$type}"`,
     };
   }
-  if (typeof value.createdAt !== 'string' || value.createdAt.length === 0) {
+  if (!isValidLexiconString(value.createdAt, { minLength: 1, maxLength: 64 }) ||
+    !isDatetime(value.createdAt)) {
     return {
       ok: false,
       reason: 'invalid_link_created_at',
-      detail: 'Link record is missing createdAt',
+      detail: 'Link record has invalid createdAt',
     };
   }
 
@@ -283,14 +541,29 @@ function failResult(entry, reason, detail, checks) {
     versionCount: null,
     headFingerprint: null,
     isHead: false,
+    isLongForm: false,
     text: null,
+    preview: null,
+    body: null,
+    bodyBytes: null,
+    bodyCid: null,
+    bodySha256: null,
+    content: null,
+    figures: [],
     record: null,
     parentContext: null,
+    selectorMatch: null,
     checks,
   };
 }
 
-function unavailableResult(entry, core, detail, checks) {
+function unavailableResult(
+  entry,
+  core,
+  detail,
+  checks,
+  reason = 'anchored_record_unavailable',
+) {
   const postState = core.get_post(entry.author, entry.post_id);
   let expectedCid = null;
   try {
@@ -300,7 +573,7 @@ function unavailableResult(entry, core, detail, checks) {
   }
   return {
     status: 'unavailable',
-    reason: 'anchored_record_unavailable',
+    reason,
     detail,
     entry,
     atUri: entry.at_uri,
@@ -313,9 +586,18 @@ function unavailableResult(entry, core, detail, checks) {
     versionCount: postState ? postState.version_count : entry.version,
     headFingerprint: postState ? postState.head_fingerprint : entry.fingerprint,
     isHead: postState ? postState.head_fingerprint === entry.fingerprint : false,
+    isLongForm: false,
     text: null,
+    preview: null,
+    body: null,
+    bodyBytes: null,
+    bodyCid: null,
+    bodySha256: null,
+    content: null,
+    figures: [],
     record: null,
     parentContext: null,
+    selectorMatch: null,
     checks,
   };
 }
@@ -328,13 +610,16 @@ function parentUnavailableResult({
   postState,
   isHead,
   value,
+  bodyState,
   parentContext,
   detail,
   checks,
+  reason = 'parent_unavailable',
+  selectorMatch = null,
 }) {
   return {
     status: 'unconfirmed',
-    reason: 'parent_unavailable',
+    reason,
     detail,
     entry,
     atUri: versionEntry.at_uri,
@@ -347,9 +632,18 @@ function parentUnavailableResult({
     versionCount: postState.version_count,
     headFingerprint: postState.head_fingerprint,
     isHead,
+    isLongForm: bodyState.isLongForm,
     text: value.text,
+    preview: bodyState.preview,
+    body: bodyState.body,
+    bodyBytes: bodyState.bodyBytes,
+    bodyCid: bodyState.bodyCid,
+    bodySha256: bodyState.bodySha256,
+    content: bodyState.content,
+    figures: bodyState.figures,
     record: value,
     parentContext,
+    selectorMatch,
     checks,
   };
 }
@@ -435,42 +729,257 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
 
   if (
     value.$type !== 'online.opensocial.post' ||
-    typeof value.text !== 'string' ||
-    value.text.length === 0 ||
-    typeof value.createdAt !== 'string' ||
-    value.createdAt.length === 0
+    !isValidLexiconString(value.text, { minLength: 1, maxLength: 40000, maxGraphemes: 10000 }) ||
+    !isValidLexiconString(value.createdAt, { minLength: 1, maxLength: 64 }) ||
+    !isDatetime(value.createdAt) ||
+    (value.langs !== undefined &&
+      (!Array.isArray(value.langs) ||
+        value.langs.length > 3 ||
+        !value.langs.every(isLanguage))) ||
+    (value.title !== undefined &&
+      !isValidLexiconString(value.title, { minLength: 1, maxLength: 1000, maxGraphemes: 300 })) ||
+    (value.publishedAt !== undefined &&
+      !(isValidLexiconString(value.publishedAt, { minLength: 1, maxLength: 64 }) && isDatetime(value.publishedAt))) ||
+    (value.canonicalUrl !== undefined &&
+      !(isValidLexiconString(value.canonicalUrl, { minLength: 1, maxLength: 2048 }) && isUri(value.canonicalUrl)))
   ) {
     const detail = `Invalid online.opensocial.post fields at ${entry.at_uri}`;
     checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
     return failResult(entry, 'invalid_post_fields', detail, checks);
   }
 
+  if (value.body === undefined && value.figures !== undefined) {
+    const detail = `figures is only valid when body is present at ${entry.at_uri}`;
+    checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+    return failResult(entry, 'invalid_post_fields', detail, checks);
+  }
+
+  const bodyState = {
+    isLongForm: false,
+    preview: null,
+    body: null,
+    bodyBytes: null,
+    bodyCid: null,
+    bodySha256: null,
+    content: value.text,
+    figures: [],
+  };
+
+  if (value.body !== undefined) {
+    if (versionEntry.at_did !== linkCheck.accountRecord.at_did) {
+      const detail = `Anchored DID ${versionEntry.at_did} does not match linked DID ${linkCheck.accountRecord.at_did}`;
+      checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+      return failResult(entry, 'uri_did_author_mismatch', detail, checks);
+    }
+
+    const bodyShape = validateBlobRefShape(value.body, {
+      expectedMimeTypes: new Set([BODY_MIME_TYPE]),
+      maxBytes: MAX_BODY_BYTES,
+      label: 'body',
+    });
+    if (!bodyShape.ok) {
+      checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail: bodyShape.detail });
+      if (bodyShape.oversized) {
+        return unavailableResult(entry, core, bodyShape.detail, checks, 'body_blob_oversized');
+      }
+      return failResult(entry, 'invalid_body_blob', bodyShape.detail, checks);
+    }
+
+    const rawBody =
+      typeof repo.getBlob === 'function'
+        ? repo.getBlob(versionEntry.at_did, bodyShape.parsedCid.cid)
+        : null;
+    if (!(rawBody instanceof Uint8Array)) {
+      const detail = `Body blob ${bodyShape.parsedCid.cid} missing from PDS for ${versionEntry.at_did} (body_blob_unavailable)`;
+      checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+      return unavailableResult(entry, core, detail, checks, 'body_blob_unavailable');
+    }
+
+    if (rawBody.byteLength > MAX_BODY_BYTES) {
+      const detail = `Fetched body blob (${rawBody.byteLength} bytes) exceeds ${MAX_BODY_BYTES}-byte limit (body_blob_oversized)`;
+      checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+      return unavailableResult(entry, core, detail, checks, 'body_blob_oversized');
+    }
+
+    const actualBodySha = createHash('sha256').update(rawBody).digest('hex');
+    if (rawBody.byteLength !== value.body.size || actualBodySha !== bodyShape.parsedCid.digestHex) {
+      const detail = `Body blob mismatch: expected ${value.body.size} bytes / ${bodyShape.parsedCid.digestHex}, got ${rawBody.byteLength} bytes / ${actualBodySha} (body_blob_altered)`;
+      checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+      return unavailableResult(entry, core, detail, checks, 'body_blob_altered');
+    }
+
+    let decodedMarkdown;
+    try {
+      decodedMarkdown = UTF8_DECODER.decode(rawBody);
+    } catch (err) {
+      const detail = `Body blob is not valid UTF-8: ${err.message} (body_blob_invalid_utf8)`;
+      checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+      return unavailableResult(entry, core, detail, checks, 'body_blob_invalid_utf8');
+    }
+
+    const verifiedFigures = [];
+    if (value.figures !== undefined) {
+      if (!Array.isArray(value.figures) || value.figures.length > MAX_FIGURES) {
+        const detail = `figures must be an array of at most ${MAX_FIGURES} entries`;
+        checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+        return failResult(entry, 'invalid_post_fields', detail, checks);
+      }
+      const seenPaths = new Set();
+      for (let i = 0; i < value.figures.length; i += 1) {
+        const fig = value.figures[i];
+        if (!isPlainRecord(fig) || !validateFigurePath(fig.path) || seenPaths.has(fig.path)) {
+          const detail = `Invalid or duplicate figure path at figures[${i}]`;
+          checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+          return failResult(entry, 'invalid_post_fields', detail, checks);
+        }
+        if (
+          fig.alt !== undefined &&
+          !isValidLexiconString(fig.alt, { maxLength: 1000, maxGraphemes: 300 })
+        ) {
+          const detail = `Invalid figure alt text at figures[${i}]`;
+          checks.push({ step: 2, name: 'fingerprint_and_anchor', ok: false, detail });
+          return failResult(entry, 'invalid_post_fields', detail, checks);
+        }
+        seenPaths.add(fig.path);
+
+        const figShape = validateBlobRefShape(fig.blob, {
+          expectedMimeTypes: ALLOWED_FIGURE_MIME_TYPES,
+          maxBytes: MAX_FIGURE_BYTES,
+          label: `figures[${i}].blob`,
+        });
+        if (!figShape.ok) {
+          checks.push({
+            step: 2,
+            name: 'fingerprint_and_anchor',
+            ok: false,
+            detail: figShape.detail,
+          });
+          return failResult(entry, 'invalid_post_fields', figShape.detail, checks);
+        }
+
+        const figPath = fig.path;
+        const figCidStr = figShape.parsedCid.cid;
+        const figDigestHex = figShape.parsedCid.digestHex;
+        const figMimeType = fig.blob.mimeType;
+        const figSize = fig.blob.size;
+        const figAlt = fig.alt ?? null;
+        const ownerDid = versionEntry.at_did;
+
+        verifiedFigures.push({
+          path: figPath,
+          cid: figCidStr,
+          mimeType: figMimeType,
+          size: figSize,
+          alt: figAlt,
+          status: 'deferred',
+          reason: null,
+          sha256: null,
+          bytes: null,
+          load() {
+            const rawFig =
+              typeof repo.getBlob === 'function' ? repo.getBlob(ownerDid, figCidStr) : null;
+            if (!(rawFig instanceof Uint8Array)) {
+              return {
+                path: figPath,
+                cid: figCidStr,
+                mimeType: figMimeType,
+                size: figSize,
+                alt: figAlt,
+                status: 'unavailable',
+                reason: 'figure_blob_unavailable',
+                sha256: null,
+                bytes: null,
+              };
+            }
+            if (rawFig.byteLength > MAX_FIGURE_BYTES) {
+              return {
+                path: figPath,
+                cid: figCidStr,
+                mimeType: figMimeType,
+                size: figSize,
+                alt: figAlt,
+                status: 'unavailable',
+                reason: 'figure_blob_oversized',
+                sha256: null,
+                bytes: null,
+              };
+            }
+            const actualFigSha = createHash('sha256').update(rawFig).digest('hex');
+            if (rawFig.byteLength !== figSize || actualFigSha !== figDigestHex) {
+              return {
+                path: figPath,
+                cid: figCidStr,
+                mimeType: figMimeType,
+                size: figSize,
+                alt: figAlt,
+                status: 'unavailable',
+                reason: 'figure_blob_altered',
+                sha256: null,
+                bytes: null,
+              };
+            }
+            return {
+              path: figPath,
+              cid: figCidStr,
+              mimeType: figMimeType,
+              size: figSize,
+              alt: figAlt,
+              status: 'confirmed',
+              reason: null,
+              sha256: actualFigSha,
+              bytes: Uint8Array.from(rawFig),
+            };
+          },
+        });
+      }
+    }
+
+    bodyState.isLongForm = true;
+    bodyState.preview = value.text;
+    bodyState.body = decodedMarkdown;
+    bodyState.bodyBytes = Uint8Array.from(rawBody);
+    bodyState.bodyCid = bodyShape.parsedCid.cid;
+    bodyState.bodySha256 = actualBodySha;
+    bodyState.content = decodedMarkdown;
+    bodyState.figures = verifiedFigures;
+  }
+
   checks.push({
     step: 2,
     name: 'fingerprint_and_anchor',
     ok: true,
-    detail: `sha256(dag-cbor) == CID digest == anchored ${computedFingerprint.slice(0, 12)}...`,
+    detail: bodyState.isLongForm
+      ? `sha256(dag-cbor) == CID digest == anchored ${computedFingerprint.slice(0, 12)}...; body blob ${bodyState.bodyCid.slice(0, 14)}... verified (${bodyState.bodyBytes.byteLength} bytes)`
+      : `sha256(dag-cbor) == CID digest == anchored ${computedFingerprint.slice(0, 12)}...`,
   });
 
-  // Step 3: Match at_uri, at_did, and author.
+  // Step 3: Match at_uri, at_did, author, and TID syntax.
   const expectedPrefix = `at://${versionEntry.at_did}/online.opensocial.post/`;
-  const step3Ok =
+  const hasExpectedPrefix = versionEntry.at_uri.startsWith(expectedPrefix);
+  const rkey = hasExpectedPrefix ? versionEntry.at_uri.slice(expectedPrefix.length) : '';
+  const step3BaseOk =
     versionEntry.author === linkCheck.koinosAccount &&
     entry.at_uri === versionEntry.at_uri &&
-    versionEntry.at_uri.startsWith(expectedPrefix) &&
+    hasExpectedPrefix &&
     versionEntry.at_did === linkCheck.accountRecord.at_did;
+
+  if (!step3BaseOk) {
+    const detail = `Mismatch between author (${versionEntry.author}), DID (${versionEntry.at_did}), and URI (${versionEntry.at_uri})`;
+    checks.push({ step: 3, name: 'uri_did_author_match', ok: false, detail });
+    return failResult(entry, 'uri_did_author_mismatch', detail, checks);
+  }
+  if (!isValidTid(rkey)) {
+    const detail = `Invalid AT Protocol TID record key "${rkey}" in ${versionEntry.at_uri}`;
+    checks.push({ step: 3, name: 'uri_did_author_match', ok: false, detail });
+    return failResult(entry, 'invalid_record_key', detail, checks);
+  }
 
   checks.push({
     step: 3,
     name: 'uri_did_author_match',
-    ok: step3Ok,
-    detail: step3Ok
-      ? `${versionEntry.at_uri} owned by ${versionEntry.author}`
-      : `Mismatch between author (${versionEntry.author}), DID (${versionEntry.at_did}), and URI (${versionEntry.at_uri})`,
+    ok: true,
+    detail: `${versionEntry.at_uri} owned by ${versionEntry.author}`,
   });
-  if (!step3Ok) {
-    return failResult(entry, 'uri_did_author_mismatch', checks.at(-1).detail, checks);
-  }
 
   // Step 4: Verify version lineage.
   if (value.previous === undefined) {
@@ -511,7 +1020,16 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
       return failResult(entry, 'explicit_previous_fingerprint_mismatch', detail, checks);
     }
     const prevAnchor = core.get_version(versionEntry.author, prevParsed.fingerprintHex);
+    const prevExpectedPrefix = `at://${versionEntry.at_did}/online.opensocial.post/`;
+    const prevTidValid =
+      typeof value.previous.uri === 'string' &&
+      value.previous.uri.startsWith(prevExpectedPrefix) &&
+      isValidTid(value.previous.uri.slice(prevExpectedPrefix.length));
     const lineageOk =
+      isValidLexiconString(value.previous.uri, { minLength: 1, maxLength: 512 }) &&
+      isValidLexiconString(value.previous.cid, { minLength: 1, maxLength: 128 }) &&
+      isValidLexiconString(value.previous.postId, { minLength: 64, maxLength: 64 }) &&
+      prevTidValid &&
       prevParsed.fingerprintHex === versionEntry.previous_fingerprint &&
       value.previous.postId === versionEntry.post_id &&
       prevAnchor !== null &&
@@ -562,6 +1080,7 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
   }
 
   let parentContext = null;
+  let selectorMatch = null;
   if (!hasReplyField) {
     checks.push({
       step: 6,
@@ -575,12 +1094,27 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
       checks.push({ step: 6, name: 'reply_parent', ok: false, detail });
       return failResult(entry, 'invalid_reply_ref', detail, checks);
     }
+    if (value.reply.selector !== undefined && !validateTextQuoteSelector(value.reply.selector)) {
+      const detail = 'Invalid reply.selector (#textQuoteSelector)';
+      checks.push({ step: 6, name: 'reply_parent', ok: false, detail });
+      return failResult(entry, 'invalid_reply_selector', detail, checks);
+    }
     let parentParsed;
     try {
       parentParsed = parseCid(value.reply.cid);
     } catch (err) {
       checks.push({ step: 6, name: 'reply_parent', ok: false, detail: err.message });
       return failResult(entry, 'invalid_reply_cid', err.message, checks);
+    }
+    if (
+      !isValidLexiconString(value.reply.uri, { minLength: 1, maxLength: 512 }) ||
+      !isValidLexiconString(value.reply.cid, { minLength: 1, maxLength: 128 }) ||
+      !isValidLexiconString(value.reply.postId, { minLength: 64, maxLength: 64 }) ||
+      !isValidLexiconString(value.reply.author, { minLength: 25, maxLength: 40 })
+    ) {
+      const detail = 'Invalid reply reference field lengths';
+      checks.push({ step: 6, name: 'reply_parent', ok: false, detail });
+      return failResult(entry, 'invalid_reply_ref', detail, checks);
     }
     if (
       'fingerprint' in value.reply &&
@@ -626,7 +1160,12 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
         isHead: false,
         status: 'unavailable',
         reason: 'parent_anchor_missing',
+        isLongForm: false,
         text: null,
+        preview: null,
+        body: null,
+        bodyCid: null,
+        content: null,
       };
       checks.push({ step: 6, name: 'reply_parent', ok: false, detail });
       return parentUnavailableResult({
@@ -637,6 +1176,7 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
         postState,
         isHead,
         value,
+        bodyState,
         parentContext,
         detail,
         checks,
@@ -665,7 +1205,12 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
             : false,
         status: 'unconfirmed',
         reason: 'parent_uri_or_post_id_mismatch',
+        isLongForm: false,
         text: null,
+        preview: null,
+        body: null,
+        bodyCid: null,
+        content: null,
       };
       checks.push({ step: 6, name: 'reply_parent', ok: false, detail });
       return parentUnavailableResult({
@@ -676,6 +1221,7 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
         postState,
         isHead,
         value,
+        bodyState,
         parentContext,
         detail,
         checks,
@@ -706,7 +1252,12 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
             : false,
         status: 'unconfirmed',
         reason: 'reply_parent_cycle',
+        isLongForm: false,
         text: null,
+        preview: null,
+        body: null,
+        bodyCid: null,
+        content: null,
       };
       checks.push({ step: 6, name: 'reply_parent', ok: false, detail });
       return parentUnavailableResult({
@@ -717,6 +1268,7 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
         postState,
         isHead,
         value,
+        bodyState,
         parentContext,
         detail,
         checks,
@@ -764,7 +1316,12 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
       isHead: parentIsHead,
       status: parentStatus,
       reason: parentReason,
+      isLongForm: parentConfirmed ? parentResult.isLongForm : false,
       text: parentConfirmed ? parentResult.text : null,
+      preview: parentConfirmed ? parentResult.preview : null,
+      body: parentConfirmed ? parentResult.body : null,
+      bodyCid: parentConfirmed ? parentResult.bodyCid : null,
+      content: parentConfirmed ? parentResult.content : null,
     };
 
     if (!parentConfirmed) {
@@ -782,10 +1339,38 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
         postState,
         isHead,
         value,
+        bodyState,
         parentContext,
         detail,
         checks,
       });
+    }
+
+    if (value.reply.selector !== undefined) {
+      const sel = value.reply.selector;
+      selectorMatch = {
+        ...matchTextQuoteSelector(parentResult.content, sel),
+        source: parentResult.isLongForm ? 'body' : 'text',
+      };
+      if (!selectorMatch.matched) {
+        const detail = `reply.selector did not match parent version ${parentEntry.version} authoritative ${selectorMatch.source} (selector_mismatch)`;
+        checks.push({ step: 6, name: 'reply_parent', ok: false, detail });
+        return parentUnavailableResult({
+          entry,
+          versionEntry,
+          computedFingerprint,
+          parsedCid,
+          postState,
+          isHead,
+          value,
+          bodyState,
+          parentContext,
+          detail,
+          checks,
+          reason: 'selector_mismatch',
+          selectorMatch,
+        });
+      }
     }
 
     checks.push({
@@ -811,9 +1396,18 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
     versionCount: postState.version_count,
     headFingerprint: postState.head_fingerprint,
     isHead,
+    isLongForm: bodyState.isLongForm,
     text: value.text,
+    preview: bodyState.preview,
+    body: bodyState.body,
+    bodyBytes: bodyState.bodyBytes,
+    bodyCid: bodyState.bodyCid,
+    bodySha256: bodyState.bodySha256,
+    content: bodyState.content,
+    figures: bodyState.figures,
     record: value,
     parentContext,
+    selectorMatch,
     checks,
   };
 }
@@ -822,9 +1416,9 @@ export function verifyAnchoredVersion(entry, { core, repo, visited = new Set() }
  * Verify every entry in an ordered Koinos anchor log and assemble version-pinned
  * post history and reply threading.
  */
-export function verifyAnchorLog({ accounts, anchorLog, records }) {
+export function verifyAnchorLog({ accounts, anchorLog, records, blobs = null }) {
   const core = createKoinosCoreView({ accounts, anchorLog });
-  const repo = createRepoView(records);
+  const repo = createRepoView(records, blobs);
 
   const entries = core
     .list_version_anchored()

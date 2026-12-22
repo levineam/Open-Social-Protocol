@@ -106,11 +106,20 @@ remains unchanged:
 
 ### What `node --test "apps/osp-v2-example/test/*.test.mjs"` adds
 
-Beyond checking the five-step story and CLI output, `test/example.test.mjs` verifies:
+Beyond checking the five-step story and CLI output, the test suite (`test/example.test.mjs`
+and `test/long-form.test.mjs`) verifies:
 
-- Canonical DAG-CBOR test vectors (unsigned/negative integers, arrays, booleans, null, and map
-  keys sorted by UTF-8 byte length then bytewise).
-- Canonical CIDv1 encoding/decoding and rejection of malformed or non-canonical CIDs.
+- Canonical DAG-CBOR test vectors (unsigned/negative integers, arrays, booleans, null, map
+  keys sorted by UTF-8 byte length then bytewise, and IPLD Tag 42 CID links for AT blobs).
+- Canonical CIDv1 encoding/decoding (`dag-cbor` `0x71` for records and `raw` `0x55` for blobs)
+  and rejection of malformed or non-canonical CIDs.
+- Publishing a synthetic 130,000-byte UTF-8 Markdown article with a table, a local image figure
+  blob (`figures`), and citations; recovering the Markdown and figure byte-for-byte in two
+  independent readers (`lib/verify.mjs` and `lib/independent-reader.mjs`); editing the article
+  to version 2 with its own `body` blob; replying to version 1 *after* the edit with a
+  `#textQuoteSelector` quote matched against the full verified Markdown body; and reporting
+  missing, altered, or oversized `body` blobs as unavailable without substituting the `text`
+  preview or another version.
 - Reporting altered/tampered PDS records as `unavailable` (`anchored_record_unavailable`) with
   `text=null` (both when the original CID is left intact and when a new unanchored CID is
   recomputed), confirming nothing against altered bytes, and marking replies to an altered
@@ -128,11 +137,11 @@ Beyond checking the five-step story and CLI output, `test/example.test.mjs` veri
 
 | Example piece | Protocol concept | Normative reference |
 | --- | --- | --- |
-| `lib/dagcbor.mjs` (`encodeDagCbor`, `fingerprintHex`, `cidForRecord`, `parseCid`) | Canonical DAG-CBOR serialization; `fingerprint = sha256(canonical_dag_cbor(record))`; CIDv1 (`0x01 0x71 0x12 0x20` + 32-byte digest) as the single source of truth | [`docs/v2/records.md`](records.md#exact-bytes-hashed-for-fingerprint) |
+| `lib/dagcbor.mjs` (`encodeDagCbor`, `fingerprintHex`, `cidForRecord`, `parseCid`, `cidForBlob`, `parseBlobCid`) | Canonical DAG-CBOR serialization (including IPLD Tag 42 CID links); `fingerprint = sha256(canonical_dag_cbor(record))`; CIDv1 (`dag-cbor` `0x71` for records, `raw` `0x55` for blobs) as the single source of truth | [`docs/v2/records.md`](records.md#exact-bytes-hashed-for-fingerprint) |
 | `fixtures/story-source.json` + `online.opensocial.link/self` records | Singleton account link record (`key: literal:self`) paired with `register(account, at_did)` | [`packages/lexicons/online.opensocial.link.json`](../../packages/lexicons/online.opensocial.link.json), [`docs/v2/core.md`](core.md#write-methods) |
-| `online.opensocial.post/<tid>` records (`previous`, `reply`) | Immutable post version records (`key: tid`) with `#versionRef` and `#replyRef` strong references | [`packages/lexicons/online.opensocial.post.json`](../../packages/lexicons/online.opensocial.post.json), [`docs/v2/records.md`](records.md#record-types) |
+| `online.opensocial.post/<tid>` records (`body`, `figures`, `previous`, `reply`) | Immutable post version records (`key: tid`) supporting both short inline `text` and long-form AT Protocol Markdown `body` blobs (up to 2 MiB) with `#figure`, `#versionRef`, `#replyRef`, and `#textQuoteSelector` | [`packages/lexicons/online.opensocial.post.json`](../../packages/lexicons/online.opensocial.post.json), [`docs/v2/records.md`](records.md#record-types) |
 | `anchorLog` (`version_anchored` JSON list) + `createKoinosCoreView` | Ordered `opensocial.version_anchored` contract events and `get_account`, `get_version`, `get_post` contract reads | [`docs/v2/core.md`](core.md#storage-keys), [`docs/v2/core.md`](core.md#events) |
-| `lib/verify.mjs` (`verifyAnchoredVersion`, checks 1–6) | Six-step reader verification checklist (two-way link, digest + anchor, URI/DID/author match, version lineage, post head status, reply parent) | [`docs/v2/records.md`](records.md#reader-verification-checklist) |
+| `lib/verify.mjs` (`verifyAnchoredVersion`, checks 1–6) and `lib/independent-reader.mjs` | Six-step reader verification checklist (two-way link, digest + anchor + `body`/`figures` blob verification, URI/DID/author match, version lineage, post head status, reply parent + full-body quote matching) implemented in two independent readers | [`docs/v2/records.md`](records.md#reader-verification-checklist) |
 | `lib/verify.mjs` (`verifyAnchorLog` threading) | Version-pinned thread layout: replies nest under the exact `parent_fingerprint` node they answered | [`docs/v2/records.md`](records.md#thread-layout) |
 | Step 5 (`status: "unavailable"`, `reason: "anchored_record_unavailable"`) | Deletion visibility when discovering from Koinos contract history vs. listing PDS records directly | [`docs/v2/records.md`](records.md#rules), [`docs/v2/overview.md`](overview.md#known-limits) |
 
@@ -142,14 +151,18 @@ To move from this synthetic example to a live deployment, replace the three loca
 
 1. **DID resolution:** Resolve `did:plc:` author DIDs through the PLC directory to discover
    each author's PDS endpoint (`did:web` author accounts are out of scope in v0).
-2. **AT repository reads:** Fetch `online.opensocial.link/self` and
+2. **AT repository and blob reads:** Fetch `online.opensocial.link/self` and
    `online.opensocial.post/<tid>` from each author's PDS (`com.atproto.repo.getRecord`),
    keeping the exact record bytes/value and returned `cid` to verify against canonical DAG-CBOR.
+   For long-form posts carrying `body` (and any `figures`), fetch blobs from the author's PDS
+   via `com.atproto.sync.getBlob` and verify each blob's `raw` CIDv1 SHA-256 digest and byte
+   length before displaying it.
 3. **Koinos contract reads and history:** Page `opensocial.version_anchored` events via
    `account_history.get_account_history` and query `get_account`, `get_version`, and `get_post`
    on `OSP v2 core` (remembering `koilib`'s `camelCase` ABI field names, base64url `bytes`,
    and ABI key mapping documented in [`docs/v2/records.md`](records.md#reading-osp-v2-core)).
 
-The full independent clean-room reader that connects to live Koinos RPC and AT Protocol
-endpoints is a separate project and will be linked from
-[`apps/osp-v2-example/README.md`](../../apps/osp-v2-example/README.md) once public.
+A separate second reader that connects to live Koinos RPC and AT Protocol endpoints is a
+separate project and will be linked from
+[`apps/osp-v2-example/README.md`](../../apps/osp-v2-example/README.md) once public. No live
+server test against an AT Protocol PDS or Koinos RPC node has been run for this example.

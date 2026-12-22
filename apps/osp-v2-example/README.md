@@ -44,23 +44,27 @@ tests verify that the stored fingerprints and CIDs match the encoder output byte
 
 | Path | Role |
 | --- | --- |
-| `lib/dagcbor.mjs` | Minimal canonical DAG-CBOR encoder (map keys sorted by UTF-8 byte length then bytewise; strings, unsigned/negative integers, arrays, booleans, null) and CIDv1 (`dag-cbor` `0x71`, `sha2-256` `0x12`, base32 lowercase with `"b"` prefix) builder/parser |
-| `lib/verify.mjs` | Full 6-step reader verification checklist from [`docs/v2/records.md`](../../docs/v2/records.md) against a synthetic Koinos anchor log and PDS record store |
+| `lib/dagcbor.mjs` | Minimal canonical DAG-CBOR encoder (map keys sorted by UTF-8 byte length then bytewise; IPLD Tag 42 CID links `{ "$link": "<cid>" }`; strings, unsigned/negative integers, arrays, booleans, null) and CIDv1 (`dag-cbor` `0x71` for records, `raw` `0x55` for AT blobs, `sha2-256` `0x12`, base32 lowercase with `"b"` prefix) builder/parser |
+| `lib/verify.mjs` | Full 6-step reader verification checklist from [`docs/v2/records.md`](../../docs/v2/records.md) against a synthetic Koinos anchor log, PDS record store, and AT blob store (including `body` Markdown blobs up to 2 MiB, `figures` image blobs, and full-body `#textQuoteSelector` matching) |
+| `lib/independent-reader.mjs` | Second reader built from [`docs/v2/records.md`](../../docs/v2/records.md) with zero imports from `lib/dagcbor.mjs` or `lib/verify.mjs`, used to cross-check byte-for-byte recovery and verification |
 | `fixtures/story-source.json` | Synthetic participants, DIDs, timestamps, TIDs, and post texts for the 5-step story |
 | `fixtures/generate.mjs` | Encodes the story records with `lib/dagcbor.mjs` and loads or writes the JSON fixtures and expected fingerprints/CIDs |
 | `run.mjs` | Runs the 5-step story and prints every verification check |
 | `test/example.test.mjs` | `node --test` suite covering DAG-CBOR vectors, CIDv1 encoding, the 5-step story, the removed-original case, and tampered-record failures |
+| `test/long-form.test.mjs` | `node --test` suite publishing a synthetic 130,000-byte Markdown article (with table, figure blob, and citations), recovering it byte-for-byte in both independent readers, editing to v2, replying to v1 after the edit with full-body quote matching, and testing missing, altered, and oversized bodies |
 
 ## What is synthetic
 
-Everything in this example runs locally without network access:
+Everything in this example runs locally without network access—**no live server test has been
+run** against a live AT Protocol PDS or a live Koinos node:
 
 - **Identities:** Alice and Ben use synthetic `did:plc:` strings and deterministically derived
   25-byte Base58Check Koinos addresses. No real private keys exist for them, and no PLC
   directory lookup is performed.
-- **AT PDS records:** Records (`online.opensocial.link/self` and `online.opensocial.post/*`)
-  are stored in a local JSON/in-memory map keyed by AT URI instead of fetched over HTTP from a
-  PDS.
+- **AT PDS records and blobs:** Records (`online.opensocial.link/self` and
+  `online.opensocial.post/*`) and AT blobs (`body` Markdown and `figures` images) are stored
+  in local in-memory/JSON maps keyed by AT URI or `(did, cid)` instead of fetched over HTTP
+  from a PDS.
 - **Koinos anchor log:** Contract state (`get_account`, `get_version`, `get_post`) is derived
   from an ordered JSON list of synthetic `opensocial.version_anchored` entries rather than
   queried from a Koinos JSON-RPC node.

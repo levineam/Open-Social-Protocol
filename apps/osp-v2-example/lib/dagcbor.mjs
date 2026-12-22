@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 
 export const CID_VERSION = 1;
 export const DAG_CBOR_CODE = 0x71;
+export const RAW_CODE = 0x55;
 export const SHA2_256_CODE = 0x12;
 export const SHA2_256_LENGTH = 32;
+export const CBOR_TAG_CID = 42;
 
 const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 const MAX_UINT64 = (1n << 64n) - 1n;
@@ -99,7 +101,20 @@ function encodeInto(value, chunks) {
     return;
   }
   if (isPlainObject(value)) {
-    const entries = Object.keys(value).map((key) => ({
+    const keys = Object.keys(value);
+    // AT Protocol / IPLD JSON link representation: { "$link": "<cid>" } encodes as
+    // CBOR tag 42 wrapping a byte string of 0x00 || raw_cid_bytes.
+    if (keys.length === 1 && keys[0] === '$link') {
+      const parsed = parseAnyCid(value.$link);
+      const tagged = new Uint8Array(1 + parsed.rawBytes.length);
+      tagged[0] = 0x00;
+      tagged.set(parsed.rawBytes, 1);
+      chunks.push(encodeHeader(6, BigInt(CBOR_TAG_CID)));
+      chunks.push(encodeHeader(2, BigInt(tagged.length)));
+      chunks.push(tagged);
+      return;
+    }
+    const entries = keys.map((key) => ({
       key,
       keyBytes: Buffer.from(key, 'utf8'),
     }));
@@ -123,8 +138,9 @@ function encodeInto(value, chunks) {
 
 /**
  * Encode a value using canonical DAG-CBOR (RFC 8949 / IPLD DAG-CBOR).
- * Supports maps (plain objects with string keys), UTF-8 strings, unsigned and
- * negative integers, byte strings (Uint8Array), arrays, booleans, and null.
+ * Supports maps (plain objects with string keys), IPLD CID links ({ "$link": "<cid>" }
+ * encoded as CBOR tag 42), UTF-8 strings, unsigned and negative integers, byte strings
+ * (Uint8Array), arrays, booleans, and null.
  */
 export function encodeDagCbor(value) {
   const chunks = [];
@@ -217,19 +233,23 @@ function normalizeDigest(digest) {
   throw new TypeError('Digest must be a 32-byte Uint8Array or 64-char lowercase hex string');
 }
 
+function cidFromDigestAndCodec(digest, codec) {
+  const bytes = normalizeDigest(digest);
+  const cidBytes = new Uint8Array(4 + SHA2_256_LENGTH);
+  cidBytes[0] = CID_VERSION;
+  cidBytes[1] = codec;
+  cidBytes[2] = SHA2_256_CODE;
+  cidBytes[3] = SHA2_256_LENGTH;
+  cidBytes.set(bytes, 4);
+  return `b${encodeBase32Lower(cidBytes)}`;
+}
+
 /**
  * Build a canonical CIDv1 (dag-cbor 0x71, sha2-256 0x12) encoded in base32 lowercase
  * with the multibase "b" prefix from a 32-byte SHA-256 digest.
  */
 export function cidFromFingerprint(digest) {
-  const bytes = normalizeDigest(digest);
-  const cidBytes = new Uint8Array(4 + SHA2_256_LENGTH);
-  cidBytes[0] = CID_VERSION;
-  cidBytes[1] = DAG_CBOR_CODE;
-  cidBytes[2] = SHA2_256_CODE;
-  cidBytes[3] = SHA2_256_LENGTH;
-  cidBytes.set(bytes, 4);
-  return `b${encodeBase32Lower(cidBytes)}`;
+  return cidFromDigestAndCodec(digest, DAG_CBOR_CODE);
 }
 
 /**
@@ -240,22 +260,44 @@ export function cidForRecord(record) {
 }
 
 /**
- * Parse and validate a canonical base32-lowercase CIDv1 (dag-cbor, sha2-256) string,
- * returning its embedded 32-byte SHA-256 fingerprint.
+ * Build a canonical CIDv1 (raw 0x55, sha2-256 0x12) encoded in base32 lowercase
+ * with the multibase "b" prefix from a 32-byte SHA-256 digest (AT Protocol blob CID).
  */
-export function parseCid(cidString) {
+export function blobCidFromDigest(digest) {
+  return cidFromDigestAndCodec(digest, RAW_CODE);
+}
+
+/**
+ * Compute the canonical AT Protocol blob CIDv1 (raw 0x55, sha2-256 0x12) for raw bytes.
+ */
+export function cidForBlob(bytes) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError('Blob content must be a Uint8Array');
+  }
+  const digest = createHash('sha256').update(bytes).digest();
+  return blobCidFromDigest(new Uint8Array(digest.buffer, digest.byteOffset, digest.byteLength));
+}
+
+/**
+ * Parse and validate a canonical base32-lowercase CIDv1 (dag-cbor 0x71 or raw 0x55,
+ * sha2-256 0x12) string.
+ */
+export function parseAnyCid(cidString) {
   if (typeof cidString !== 'string' || !cidString.startsWith('b')) {
     throw new Error(`CID must be a base32 lowercase string with "b" prefix: ${cidString}`);
   }
   const cidBytes = decodeBase32Lower(cidString.slice(1));
   if (cidBytes.length !== 4 + SHA2_256_LENGTH) {
-    throw new Error(`Expected 36-byte CIDv1 dag-cbor sha2-256, got ${cidBytes.length} bytes`);
+    throw new Error(`Expected 36-byte CIDv1 sha2-256, got ${cidBytes.length} bytes`);
   }
   if (cidBytes[0] !== CID_VERSION) {
     throw new Error(`Expected CIDv1 (0x01), got 0x${cidBytes[0].toString(16)}`);
   }
-  if (cidBytes[1] !== DAG_CBOR_CODE) {
-    throw new Error(`Expected dag-cbor codec (0x71), got 0x${cidBytes[1].toString(16)}`);
+  const codec = cidBytes[1];
+  if (codec !== DAG_CBOR_CODE && codec !== RAW_CODE) {
+    throw new Error(
+      `Expected dag-cbor (0x71) or raw (0x55) codec, got 0x${codec.toString(16)}`,
+    );
   }
   if (cidBytes[2] !== SHA2_256_CODE || cidBytes[3] !== SHA2_256_LENGTH) {
     throw new Error(
@@ -263,16 +305,43 @@ export function parseCid(cidString) {
     );
   }
   const digest = cidBytes.slice(4);
-  const canonical = cidFromFingerprint(digest);
+  const canonical = cidFromDigestAndCodec(digest, codec);
   if (canonical !== cidString) {
     throw new Error(`Non-canonical CID encoding: ${cidString}`);
   }
+  const digestHex = Buffer.from(digest).toString('hex');
   return {
     cid: canonical,
     version: CID_VERSION,
-    codec: DAG_CBOR_CODE,
+    codec,
     hashCode: SHA2_256_CODE,
+    rawBytes: cidBytes,
+    digestBytes: digest,
+    digestHex,
     fingerprintBytes: digest,
-    fingerprintHex: Buffer.from(digest).toString('hex'),
+    fingerprintHex: digestHex,
   };
+}
+
+/**
+ * Parse and validate a canonical base32-lowercase CIDv1 (dag-cbor, sha2-256) string,
+ * returning its embedded 32-byte SHA-256 fingerprint.
+ */
+export function parseCid(cidString) {
+  const parsed = parseAnyCid(cidString);
+  if (parsed.codec !== DAG_CBOR_CODE) {
+    throw new Error(`Expected dag-cbor codec (0x71), got 0x${parsed.codec.toString(16)}`);
+  }
+  return parsed;
+}
+
+/**
+ * Parse and validate a canonical base32-lowercase AT blob CIDv1 (raw 0x55, sha2-256).
+ */
+export function parseBlobCid(cidString) {
+  const parsed = parseAnyCid(cidString);
+  if (parsed.codec !== RAW_CODE) {
+    throw new Error(`Expected raw codec (0x55), got 0x${parsed.codec.toString(16)}`);
+  }
+  return parsed;
 }

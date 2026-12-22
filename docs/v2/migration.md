@@ -184,7 +184,8 @@ To ensure the v1-to-v2 mapping survives AT record deletion:
 2. Look up the author's v1 `osp.publications.published` history on `legacy.chain_id` for
    `(author, legacy.osp_v1_post_id, legacy.osp_v1_version)`.
 3. Confirm the v1 event was authored by the same 25-byte Koinos address, was public
-   (`audience = everyone`), and matches the migrated text and timestamp (after hydrating any
+   (`audience = everyone`), and matches the migrated post body (inline `text` for short posts,
+   or the verified UTF-8 `body` blob for long-form posts) and timestamp (after hydrating any
    `OSPREF1\0` / `text_ref` content reference from v1 storage).
 4. **Verify reply attribution:** Compare `legacy.reply_to` against `published_event.reply_to`
    in the original v1 publication event. If the v1 event has a non-empty `reply_to`,
@@ -264,8 +265,9 @@ before their migration is considered complete:
      public on a later edit, start its migrated v2 chain at the first public v1 version with
      `legacy.osp_v1_version` and `legacy.skipped_private_versions` (count only, no content).
    - Review the export list with the user (checking post counts, public revision chains, any
-     posts with skipped earlier private versions, any posts carrying attachments or exceeding
-     the 40 KiB v0 text limit, and replies carrying `legacy.reply_to`).
+     posts with skipped earlier private versions, any long-form posts over 40,000 bytes /
+     10,000 graphemes that will migrate as AT `body` blobs with a short plain-text preview in
+     `text`, any posts carrying attachments, and replies carrying `legacy.reply_to`).
    - Once the `legacy` lexicon addition is finalized, publish each eligible public version in
      strict ascending `legacy.osp_v1_version` order to the user's AT repository and anchor it
      on `OSP v2 core` on Koinos mainnet.
@@ -274,7 +276,7 @@ before their migration is considered complete:
      equals `published_event.reply_to` for replies (and is absent on non-replies), and record
      every migrated version in the proposed public migration manifest.
 5. **Successfully open an owner-only encrypted archive of everything not migrated:**
-   - The archive must hold every piece of the user's v1 data that isn't published to v2, public as well as private: unmigrated public posts and revisions (including earlier public revisions of now-private posts, posts over the size limit and media-bearing posts), all media attachments, and relationship lists. Old storage is shut off only after this archive opens.
+   - The archive must hold every piece of the user's v1 data that isn't published to v2, public as well as private: unmigrated public posts and revisions (including earlier public revisions of now-private posts and media-bearing posts), all media attachments, and relationship lists. Old storage is shut off only after this archive opens.
    - Export all private content the user can decrypt locally—friends-only posts,
      custom-audience posts, skipped private earlier revisions of public posts,
      private/collection media, on-chain `messaging` history, and encrypted off-chain chat
@@ -346,8 +348,8 @@ A pilot user may decline to migrate, be unreachable, or have lost their Koinos k
 
 | Area | Status in v1 | Status in v2 v0 | Migration handling |
 | --- | --- | --- | --- |
-| **Plain-text public posts & edits** | `osp.envelope.content` (inline or R2 `OSPREF1\0` / `text_ref` up to 100k chars) | **Defined:** `online.opensocial.post` plain UTF-8 `text` up to 40,000 bytes / 10,000 graphemes, optional `langs`, `title`, `publishedAt`, `canonicalUrl`, `previous`, `reply` | Migrate public posts <= 40,000 bytes / 10,000 graphemes with proposed `legacy` metadata. Posts exceeding v0's 40 KiB / 10,000-grapheme limit are **deferred** (preserve in archive until longer-post support or explicit split/canonical-URL rules are agreed **[Unverified: check if any pilot post exceeds 40 KiB]**). |
-| **Attachments (media, blobs, rich-text facets)** | `media_ref` (up to 8 refs/post), hosted R2 photos/audio/music/voice/video, polls, quoted shares | **Deferred:** media/blob attachments, rich-text facets (links, mentions), polls, and quote embeds are out of scope in v0 (`docs/v2/records.md`, `docs/v2/overview.md`) | Do not drop media silently. Include all user-owned media and metadata in the owner-only encrypted archive, keep v1 R2 blobs hosted during the retention window, and defer migrating media-bearing posts (or migrate text with explicit user consent noting media is archived in v1) until the v2 attachment lexicon is defined. |
+| **Plain-text & long-form public posts & edits** | `osp.envelope.content` (inline or R2 `OSPREF1\0` / `text_ref` up to 100k chars) | **Defined:** `online.opensocial.post` inline UTF-8 `text` up to 40,000 bytes / 10,000 graphemes, or long-form UTF-8 Markdown `body` blob up to 2 MiB (2,097,152 bytes) with a short plain-text preview in `text` and optional `figures`, plus optional `langs`, `title`, `publishedAt`, `canonicalUrl`, `previous`, `reply` | Migrate all public text posts with proposed `legacy` metadata: posts within 40,000 bytes / 10,000 graphemes migrate inline in `text`; longer public posts (v1 allows up to 100k chars, well within v2's 2 MiB `body` blob limit) migrate as long-form records carrying their full UTF-8 body in an AT Protocol `body` blob (`text/markdown`) and a short plain-text preview in `text`. |
+| **Attachments (media, blobs, rich-text facets)** | `media_ref` (up to 8 refs/post), hosted R2 photos/audio/music/voice/video, polls, quoted shares | **Deferred (except article `figures`):** article `figures` referenced by a Markdown `body` are defined (`docs/v2/records.md`); general media attachments (galleries, audio, video), rich-text facets (links, mentions), polls, and quote embeds are out of scope in v0 (`docs/v2/records.md`, `docs/v2/overview.md`) | Do not drop media silently. Include all user-owned media and metadata in the owner-only encrypted archive, keep v1 R2 blobs hosted during the retention window, and defer migrating media-bearing posts (or migrate text with explicit user consent noting media is archived in v1) until the v2 general attachment lexicon is defined. |
 | **Follows (and friendships / blocks)** | On-chain `relationships` contract: unilateral `follow`/`unfollow`, mutual friendships (`friends` audience epochs), and owner-only `block` | **Deferred:** `OSP v2 core` v0 excludes social graph edges (`docs/v2/core.md`); follows on AT are proposed (`docs/v2/overview.md`) | Export each user's v1 follow, friend, and block lists from v1 `relationships` state into their personal archive so they can re-establish follows once the AT follow lexicon ships. v1 `relationships` remains readable on-chain. |
 | **Communities** | On-chain `communities` contract: scoped expiring roles (`guest`..`owner`, `banned`), policy hashes, moderation labels, time-locked transfers | **Deferred:** no community contract or lexicon exists in v2 v0 (`docs/v2/core.md`, `docs/v2/overview.md`) | Do not migrate community role state or moderation labels into v2 v0. Audit whether any pilot posts belong to a v1 community or private `collection_id` before migration; never export community-scoped or private-collection posts to public v2: v1 requires a `custom` audience for private collections, so they go only to the owner's encrypted archive, under the public-only rule above **[Unverified: check whether any pilot communities exist]**. |
 | **Private posts, direct messages, reactions, tokens/rewards** | Encrypted `friends`/`custom` envelopes, `messaging` (v1 & private messaging v2), `apps/chat` encrypted chat relay/groups, `publications.react`, `token` (OSAT / Support) | **Deferred:** private messaging and rewards are proposed follow-on layers (`docs/v2/overview.md`); reactions are not yet defined in v2 v0 | Capture decryptable private posts, on-chain messages, and `apps/chat` history/attachments in the verified owner-only encrypted archive. Leave v1 reactions and v1 token balances on v1 without migrating them into `OSP v2 core`. |
@@ -362,9 +364,10 @@ mainnet systems before migrating any account:
    (`deployments/mainnet.json`, mainnet indexer `https://api.opensocial.online`, and mainnet
    `identity` / `publications` events). Do not look for or assume a Harbinger roster.
 2. **Per-user content inventory:** Counts of public posts, edit histories (including posts
-   whose earlier versions were private before a public edit), replies, posts over 40,000 bytes
-   / 10,000 graphemes, media attachments, private posts, private messages (`messaging` and
-   `apps/chat`), follows/friends, and communities per user **[Unverified]**.
+   whose earlier versions were private before a public edit), replies, long-form posts over
+   40,000 bytes / 10,000 graphemes (which migrate via AT `body` blobs), media attachments,
+   private posts, private messages (`messaging` and `apps/chat`), follows/friends, and
+   communities per user **[Unverified]**.
 3. **Key and Nickname readiness:** Whether every pilot user still has working Koinos account
    signing access (directly or via `apps/accounts` portable identity recovery), encryption
    vault keys, and a registered Koinos Nickname **[Unverified]**.

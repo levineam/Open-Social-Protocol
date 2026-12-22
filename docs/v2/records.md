@@ -23,15 +23,23 @@ Normative Lexicon v1 JSON schemas live in `packages/lexicons/`:
   fingerprint from `cid`; if a record carries an explicit `fingerprint` field on `previous` or
   `reply` that disagrees with `cid`'s SHA-256 digest, the reader must mark the record
   unconfirmed.
-- **Content scope (v0):** Post bodies in v0 are plain UTF-8 text (`text`, optional `langs`,
-  and optional long-form metadata `title`, `publishedAt`, `canonicalUrl`). Rich-text facets
-  (links, mentions) and media attachments are deferred.
-- **Deletion:** Deleting a post removes the AT record from the author's PDS while the Koinos
-  anchor entry remains on-chain. Readers discovering entries from Koinos contract history
-  surface missing or altered records as unavailable (`anchored_record_unavailable`); readers
-  that only list records from known AT accounts do not see deleted records.
-  Each version is its own record, so deleting a post means removing every version's record; removing
-  only the newest leaves earlier versions (and replies to them) visible as older versions.
+- **Content scope (v0):** Short posts carry plain UTF-8 text inline in `text` (up to
+  40,000 bytes / 10,000 graphemes), optional `langs`, and optional article metadata (`title`,
+  `publishedAt`, `canonicalUrl`). Long-form posts and full-length articles carry their
+  authoritative body as a UTF-8 Markdown AT Protocol blob in `body` (`text/markdown`, up to
+  **2,097,152 bytes / 2 MiB**), with a short plain-text preview in `text` for readers that do
+  not fetch blobs, and optional `figures` for images referenced inside the Markdown body.
+  Rich-text facets (links, mentions) and general media attachments (galleries, audio, video)
+  are deferred.
+- **Deletion:** Deleting a post removes the AT record (and allows the PDS to garbage-collect
+  unreferenced blobs) while the Koinos anchor entry remains on-chain. Readers discovering
+  entries from Koinos contract history surface missing or altered records as unavailable
+  (`anchored_record_unavailable`) and missing, altered, or oversized `body` blobs as
+  unavailable (`body_blob_unavailable`, `body_blob_altered`, or `body_blob_oversized`)—never
+  substituting the `text` preview or another version. Readers that only list records from
+  known AT accounts do not see deleted records. Each version is its own record, so deleting a
+  post means removing every version's record; removing only the newest leaves earlier versions
+  (and replies to them) visible as older versions.
 - **Network scope (v0):** v0 links one Koinos account (mainnet).
 - **DID resolution (v0):** Author DIDs are resolved through the PLC directory (`did:plc:...`)
   only. `did:web` author accounts are out of scope in v0.
@@ -72,7 +80,9 @@ Editing a post writes a new record under a new TID; the previous record is never
 | Field | Type / format | Required | Limits and rules |
 | --- | --- | --- | --- |
 | `$type` | `string` | Yes | Must be `"online.opensocial.post"`. |
-| `text` | `string` | Yes | `minLength: 1`, `maxLength: 40000`, `maxGraphemes: 10000`. Plain UTF-8 post body. |
+| `text` | `string` | Yes | `minLength: 1`, `maxLength: 40000`, `maxGraphemes: 10000`. Plain UTF-8 post body for short posts, or a short plain-text preview when `body` is present. |
+| `body` | `blob` | No | `accept: ["text/markdown"]`, `maxSize: 2097152` (2 MiB). Optional UTF-8 Markdown article body stored as an AT Protocol blob. When present, this blob is the authoritative post body and `text` serves only as a preview for readers that do not fetch blobs. |
+| `figures` | `array<object>` (`#figure`) | No | Max 64 entries. Optional image blobs referenced by relative path inside the Markdown `body`. Only valid when `body` is present. |
 | `createdAt` | `string` (`datetime`) | Yes | `maxLength: 64`. Client creation timestamp for this version (RFC 3339 UTC). |
 | `langs` | `array<string>` (`language`) | No | Max 3 BCP-47 language tags (e.g., `["en"]`). |
 | `title` | `string` | No | `minLength: 1`, `maxLength: 1000`, `maxGraphemes: 300`. Optional title for long-form posts or articles. |
@@ -99,13 +109,21 @@ Editing a post writes a new record under a new TID; the previous record is never
 | `cid` | `string` (`cid`) | Yes | `maxLength: 128`. AT CIDv1 (`dag-cbor`, `sha2-256`) of the parent version record. Its 32-byte SHA-256 digest is `parent_fingerprint` in OSP v2 core. |
 | `postId` | `string` | Yes | `minLength: 64`, `maxLength: 64`. Lowercase hex of the parent post's v1 fingerprint (matches `parent_post_id` in OSP v2 core). |
 | `author` | `string` | Yes | `minLength: 25`, `maxLength: 40`. Base58Check encoding of the parent author's 25-byte Koinos address (matches `parent_author` in OSP v2 core). |
-| `selector` | `object` (`#textQuoteSelector`) | No | Optional passage anchor within the parent post text, using the W3C Web Annotation `TextQuoteSelector` shape. |
+| `selector` | `object` (`#textQuoteSelector`) | No | Optional passage anchor within the parent post's authoritative body (verified Markdown `body` when present, otherwise `text`), using the W3C Web Annotation `TextQuoteSelector` shape. |
+
+**`#figure` (used in `figures`):**
+
+| Field | Type / format | Required | Limits and rules |
+| --- | --- | --- | --- |
+| `path` | `string` | Yes | `minLength: 1`, `maxLength: 256`. Relative path used inside the Markdown `body` (e.g., `figures/fig-1.png`), matched verbatim against Markdown image links. Must contain no leading `/`, no `\` separator, no `.` or `..` segment, no empty segment, and no URI scheme (`:`), and must be unique within `figures`. |
+| `blob` | `blob` | Yes | `accept: ["image/png", "image/jpeg", "image/webp"]`, `maxSize: 5000000` (5,000,000 bytes). AT Protocol image blob for this figure. |
+| `alt` | `string` | No | `maxLength: 1000`, `maxGraphemes: 300`. Optional fallback alt text when Markdown image syntax omits alt text. |
 
 **`#textQuoteSelector` (optional on `#replyRef`):**
 
 | Field | Type / format | Required | Limits and rules |
 | --- | --- | --- | --- |
-| `exact` | `string` | Yes | `minLength: 1`, `maxLength: 4000`, `maxGraphemes: 1000`. Exact substring copied from the parent post text. |
+| `exact` | `string` | Yes | `minLength: 1`, `maxLength: 4000`, `maxGraphemes: 1000`. Exact substring copied from the parent post's authoritative body (the verified UTF-8 Markdown `body` blob when `body` is present, otherwise `text`). |
 | `prefix` | `string` | No | `maxLength: 400`, `maxGraphemes: 100`. Optional snippet immediately preceding `exact` for disambiguation. |
 | `suffix` | `string` | No | `maxLength: 400`, `maxGraphemes: 100`. Optional snippet immediately following `exact` for disambiguation. |
 
@@ -113,6 +131,78 @@ Together, `uri` and `cid` form an AT Protocol strong reference identifying the e
 record to fetch. Because the 32-byte SHA-256 digest inside `cid` is the record's OSP v2
 `fingerprint`, `postId` (and `author` on replies) supply the remaining keys required for
 OSP v2 core lookups.
+
+#### Long-form bodies and figures (AT Protocol blob rules)
+
+Short posts omit `body` and `figures` and remain completely unchanged. A long-form post or
+full-length article adds `body` (and optionally `figures`) following AT Protocol blob rules:
+
+- **Blob JSON shape and CID format:** Each blob reference uses the standard AT Protocol blob
+  object `{ "$type": "blob", "ref": { "$link": "<cid>" }, "mimeType": "<type>", "size": <int> }`,
+  where `<cid>` is a canonical CIDv1 with the `raw` codec (`0x55`) and `sha2-256` multihash
+  (`0x12`, length `0x20`), encoded in lowercase base32 with the `"b"` multibase prefix
+  (`bafkrei...`).
+- **Upload, retention, and fetch:** Writers upload each blob to the author's PDS via
+  `com.atproto.repo.uploadBlob` (sending `Content-Type: text/markdown` for `body` or the
+  allowed image MIME type for each figure). Because a PDS may reject, sniff, or rewrite the
+  submitted MIME type or enforce operator-configured size policies, writers **must check the
+  returned blob metadata (`ref.$link`, `mimeType`, and `size`) against the uploaded bytes and
+  Lexicon rules before committing** the `online.opensocial.post` record, and abort if the
+  returned metadata does not match. Note that AT Protocol PDSes normally apply optimistic
+  validation to unknown Lexicons when `validate` is omitted, while explicitly requesting
+  validation (`validate: true`) can fail on servers that do not know `online.opensocial.post`.
+  Readers fetch blobs without authentication via
+  `com.atproto.sync.getBlob?did=<author_did>&cid=<blob_cid>` and must recover the raw UTF-8
+  Markdown bytes unmodified (preserving front matter, any leading UTF-8 BOM, line endings,
+  tables, and citations byte-for-byte; UTF-8 decoders must not strip a leading BOM).
+- **Why 2 MiB (`2,097,152` bytes) for `body` and PDS limits:** Full-length papers (around
+  128 KiB of Markdown) fit with roughly 16× headroom for book-length manuscripts, tables, and
+  dense citations. Bluesky's reference AT Protocol PDS (`@atproto/pds`) defaults to **5 MiB
+  (`5,242,880` bytes)** per blob upload; that default is operator-configurable and is not a
+  publishing guarantee across all PDS implementations or hosts. Because an article may also
+  declare up to 64 figures of up to 5,000,000 bytes each (up to 320,000,000 bytes declared),
+  readers should fetch and verify figures on demand rather than eagerly downloading and
+  copying every figure during initial post verification, and should bound retained quote-match
+  positions. No live PDS or Koinos server test has been run for these record formats yet;
+  current verification runs offline against synthetic local stores.
+- **No contract change required:** Because `body` (and any `figures`) are part of the
+  `online.opensocial.post` record, the record's canonical DAG-CBOR SHA-256 `fingerprint`
+  anchored in `OSP v2 core` already commits to the exact blob CID, MIME type, and size.
+  Changing a single byte of the Markdown body or a figure changes its blob CID, which changes
+  the record's fingerprint. Editing an article writes a new immutable `online.opensocial.post`
+  version with its own `body` blob and `previous` reference; replies continue to name the
+  exact parent version they answered.
+- **Preview vs. authoritative body:** When `body` is present, `text` holds a short plain-text
+  preview for readers that do not fetch blobs. A reader that verifies the article must fetch
+  `body`, check its `raw` CIDv1 SHA-256 digest, exact `size` (`<= 2,097,152`), and valid
+  UTF-8 encoding (without stripping a leading BOM), and only then display it. If the `body`
+  blob is missing, altered, invalid UTF-8, or oversized, the reader must report the version as
+  unavailable and **never** substitute `text` (the preview) or another version.
+- **Safe rendering and blob serving:** Untrusted Markdown in `body` must be rendered with
+  **raw HTML disabled** (never parse or execute embedded HTML). When serving blobs to
+  browsers, serve them through an **isolated media host** (a separate intermediary origin per
+  AT Protocol blob security requirements, never directly from the application or PDS session
+  origin).
+- **Quote matching against the full body:** When `reply.selector` (`#textQuoteSelector`)
+  targets a long-form parent version, readers match `exact` (disambiguated by optional
+  `prefix` and `suffix`) against the parent's verified full UTF-8 Markdown `body`—never
+  against the short `text` preview.
+- **Figures inside an article:** Standard Markdown image links use relative paths (for
+  example, `![Figure 1: Coupled flow](figures/fig-1.png)`) so the Markdown bytes remain
+  portable and identical to local or Git copies. Each local figure is uploaded as an AT
+  Protocol image blob (`image/png`, `image/jpeg`, or `image/webp`, up to 5,000,000 bytes;
+  `image/svg+xml` is excluded from v0) and listed in `figures` with the matching `path`.
+  Listing every figure blob in `figures` ensures the author's PDS retains the blob (instead of
+  garbage-collecting it) and binds the image's content hash into the post record's Koinos
+  fingerprint. Readers validate all declared figure metadata against the Lexicon when
+  verifying the post record (rejecting any record with disallowed MIME types, invalid paths,
+  `alt` exceeding 1,000 bytes or 300 graphemes, or declared `size > 5,000,000`). When
+  rendering a Markdown image link whose destination matches a `figures[].path`, a reader
+  fetches that blob on demand from the author's PDS, verifies its byte length (`<= 5,000,000`
+  and equal to `blob.size`) and `raw` CIDv1 SHA-256 digest before displaying it through an
+  isolated media host, and reports any missing, altered, or served-oversized figure as
+  unavailable (figure-only degradation) rather than displaying unverified bytes. External
+  `https://` image URLs are not hash-verified by OSP v2.
 
 ## Exact bytes hashed for `fingerprint`
 
@@ -125,6 +215,14 @@ Because AT Protocol constructs each record's CIDv1 with the `dag-cbor` codec (`0
 `sha2-256` multihash (`0x12`), the 32-byte digest embedded in the record's CID is identical to
 `sha256(canonical_dag_cbor(record))`. Readers verify the digest directly against the canonical
 DAG-CBOR bytes of the record fetched from the PDS.
+
+In accordance with the AT Protocol Data Model and IPLD DAG-CBOR, JSON link objects of the
+form `{"$link": "<cid>"}` (used in `body.ref` and `figures[].blob.ref`) are encoded in
+canonical DAG-CBOR as **CBOR tag 42** (`0xd8 0x2a`) wrapping a byte string consisting of a
+leading `0x00` multibase identity byte followed by the raw binary CID bytes (36 bytes for
+CIDv1 `raw` `sha2-256`, 37 bytes total inside the byte string)—never as a plain CBOR map.
+Existing short-post records contain no `$link` objects, so their canonical DAG-CBOR bytes,
+CIDs, and fingerprints are completely unchanged.
 
 ## Worked example (JSON)
 
@@ -219,15 +317,42 @@ through the PLC directory only (`did:web` is out of scope).
    link record's own AT `cid` matches the SHA-256 digest of its canonical DAG-CBOR bytes. Call
    `get_account(author)` on OSP v2 core and confirm a record is returned and
    `account_record.at_did` equals the repository's DID.
-2. **Compute `fingerprint` and fetch the anchored version:** Encode the fetched
-   `online.opensocial.post` record in canonical DAG-CBOR, compute its SHA-256 digest, and
-   verify that it equals the 32-byte digest inside the post record's AT `cid`. Call
-   `get_version(author, fingerprint)` and confirm an entry is returned and
-   `version_entry.fingerprint` equals that digest.
-3. **Match `at_uri`, `at_did`, and `author`:** Confirm `version_entry.author` equals the
+2. **Compute `fingerprint`, fetch the anchored version, validate Lexicon fields, and verify any `body` blob:** Encode
+   the fetched `online.opensocial.post` record in canonical DAG-CBOR (encoding IPLD `$link`
+   references as CBOR tag 42), compute its SHA-256 digest, and verify that it equals the
+   32-byte digest inside the post record's AT `cid`. Call `get_version(author, fingerprint)`
+   and confirm an entry is returned and `version_entry.fingerprint` equals that digest.
+   Validate declared record fields against the normative `online.opensocial.post` Lexicon
+   limits and string formats (`text`, `createdAt`, optional `langs`, `title`, `publishedAt`, `canonicalUrl`,
+   `figures`), rejecting records with invalid declared metadata as unconfirmed. Confirm
+   `figures` is absent if `body` is absent. If `body` is present:
+   - Validate the blob reference (`$type === "blob"`, `mimeType === "text/markdown"`, canonical
+     `raw` CIDv1 `sha2-256`, integer `1 <= size <= 2097152`). If `body.size` exceeds
+     `2,097,152` bytes, report the version unavailable (`body_blob_oversized`) without
+     substituting `text` or another version.
+   - Fetch the blob from the author's PDS (`com.atproto.sync.getBlob?did=<at_did>&cid=<cid>`).
+     If missing, report unavailable (`body_blob_unavailable`). If the fetched bytes exceed
+     `2,097,152` bytes, report unavailable (`body_blob_oversized`). If the byte length does not
+     equal `body.size` or `sha256(bytes)` does not equal the digest inside `body.ref.$link`,
+     report unavailable (`body_blob_altered`). If the bytes are not valid UTF-8, report
+     unavailable (`body_blob_invalid_utf8`). Decode UTF-8 without stripping a leading BOM so
+     verified bytes round-trip unmodified. Never fall back to `text` (the preview) or another
+     version when `body` fails verification.
+   - If `figures` is present (max 64 entries), validate each figure's declared metadata: unique
+     relative `path`, optional `alt` (`<= 1,000` UTF-8 bytes and `<= 300` graphemes), and image
+     blob reference (`image/png`, `image/jpeg`, or `image/webp`, `1 <= size <= 5,000,000`,
+     canonical `raw` CIDv1 `sha2-256`). Reject the record as unconfirmed if any declared figure
+     metadata violates these Lexicon rules. Fetch and verify each figure's bytes on demand
+     before displaying it (`<= 5,000,000` and equal to `blob.size`, with matching SHA-256
+     digest); when valid declared metadata references missing, altered, or served-oversized
+     bytes, report that figure unavailable without exposing unverified bytes (leaving the
+     verified article body readable).
+3. **Match `at_uri`, `at_did`, `author`, and record key (`tid`):** Confirm `version_entry.author` equals the
    decoded `koinosAccount` from step 1, the fetched post record's AT URI equals
    `version_entry.at_uri` and starts with `at://<version_entry.at_did>/online.opensocial.post/`,
-   and `version_entry.at_did` matches `get_account(author).at_did`.
+   the record key segment is a valid AT Protocol TID
+   (`^[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$`), and `version_entry.at_did`
+   matches `get_account(author).at_did`.
 4. **Verify version lineage:** If `previous` is absent, confirm
    `version_entry.previous_fingerprint` is empty and `version_entry.post_id == fingerprint`
    (`version == 1`). If `previous` is present, reject the record if `previous` carries an
@@ -249,12 +374,21 @@ through the PLC directory only (`did:web` is out of scope).
    version record by `reply.uri` and `reply.cid` from the parent author's AT repository
    (confirming the fetched record's CID matches `reply.cid`) and verify the parent by this
    same checklist recursively—including its two-way account link (with the link record's own
-   CID checked against its canonical DAG-CBOR SHA-256), its canonical DAG-CBOR fingerprint,
-   its anchored `get_version(parent_author, parent_fingerprint)` entry (confirming `reply.uri`
-   equals the parent entry's `at_uri`), its version lineage, its post head status (noting if
-   the replied-to version is no longer the parent post's head), and any ancestor reply parent.
-   If the parent cannot be fetched or fails any check, mark the reply itself as unconfirmed
-   (`parent unavailable`). Never confirm a reply against an unverified parent.
+   CID checked against its canonical DAG-CBOR SHA-256), its canonical DAG-CBOR fingerprint
+   (and any `body` blob), its anchored `get_version(parent_author, parent_fingerprint)` entry
+   (confirming `reply.uri` equals the parent entry's `at_uri`), its version lineage, its post
+   head status (noting if the replied-to version is no longer the parent post's head), and any
+   ancestor reply parent. If the parent cannot be fetched or fails any check (including a
+   missing, altered, or oversized parent `body` blob), mark the reply itself as unconfirmed
+   (`parent unavailable`). Never confirm a reply against an unverified parent. If
+   `reply.selector` is present, validate its `#textQuoteSelector` limits (`exact`: 1–4,000
+   UTF-8 bytes and at most 1,000 graphemes; optional `prefix` and `suffix`: at most 400 UTF-8
+   bytes and 100 graphemes), rejecting invalid selectors as unconfirmed
+   (`invalid_reply_selector`). When the parent is confirmed, match `exact` (with optional
+   `prefix` and `suffix`) against the parent's verified authoritative body (the full UTF-8
+   Markdown `body` when present, otherwise `text`, never the short preview of a long-form
+   post) with bounded retained matches; if the supplied selector has no match in the parent's
+   authoritative body, mark the reply unconfirmed (`selector_mismatch`).
 
 ### Reading OSP v2 core
 

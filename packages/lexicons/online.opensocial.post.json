@@ -13,10 +13,25 @@
         "properties": {
           "text": {
             "type": "string",
-            "description": "Plain UTF-8 post body.",
+            "description": "Plain UTF-8 post body for short posts, or a short plain-text preview when body is present.",
             "minLength": 1,
             "maxLength": 40000,
             "maxGraphemes": 10000
+          },
+          "body": {
+            "type": "blob",
+            "accept": ["text/markdown"],
+            "maxSize": 2097152,
+            "description": "Optional UTF-8 Markdown article body stored as an AT Protocol blob (max 2 MiB / 2,097,152 bytes). When present, this blob is the authoritative post body and text carries a short plain-text preview for readers that do not fetch blobs."
+          },
+          "figures": {
+            "type": "array",
+            "description": "Optional image blobs referenced by relative path inside the Markdown body. Only valid when body is present.",
+            "maxLength": 64,
+            "items": {
+              "type": "ref",
+              "ref": "#figure"
+            }
           },
           "createdAt": {
             "type": "string",
@@ -122,18 +137,43 @@
         "selector": {
           "type": "ref",
           "ref": "#textQuoteSelector",
-          "description": "Optional passage anchor within the parent post text, using the W3C TextQuoteSelector shape."
+          "description": "Optional passage anchor within the parent post's authoritative body (verified Markdown body blob when body is present, otherwise plain text), using the W3C TextQuoteSelector shape."
+        }
+      }
+    },
+    "figure": {
+      "type": "object",
+      "description": "An image blob referenced by relative path inside a long-form Markdown body.",
+      "required": ["path", "blob"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Relative path used inside the Markdown body (e.g., figures/fig-1.png), matched verbatim against Markdown image links. Must be non-empty, contain no leading slash, no '..' segment, and no URI scheme, and be unique within figures.",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "blob": {
+          "type": "blob",
+          "accept": ["image/png", "image/jpeg", "image/webp"],
+          "maxSize": 5000000,
+          "description": "AT Protocol image blob for this figure (max 5,000,000 bytes)."
+        },
+        "alt": {
+          "type": "string",
+          "description": "Optional fallback alt text for accessibility when the Markdown image syntax omits alt text.",
+          "maxLength": 1000,
+          "maxGraphemes": 300
         }
       }
     },
     "textQuoteSelector": {
       "type": "object",
-      "description": "W3C Web Annotation TextQuoteSelector identifying a quoted passage within the parent post's plain text.",
+      "description": "W3C Web Annotation TextQuoteSelector identifying a quoted passage within the parent post's authoritative body (verified UTF-8 Markdown body blob when body is present, otherwise text).",
       "required": ["exact"],
       "properties": {
         "exact": {
           "type": "string",
-          "description": "Exact substring copied from the parent post text.",
+          "description": "Exact substring copied from the parent post's authoritative body (verified Markdown body when present, otherwise text).",
           "minLength": 1,
           "maxLength": 4000,
           "maxGraphemes": 1000
